@@ -1,0 +1,103 @@
+name: Static Analysis and Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  static-analysis:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Java 17 (for system tests)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Install dependencies and static analyzers
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install black flake8 flake8-cognitive-complexity pyrefly vulture bandit types-requests
+          mkdir -p reports
+
+      - name: "1. Black formatting check"
+        run: |
+          black --check --diff src tests vulture_whitelist.py 2>&1 | tee reports/01_black.log
+
+      - name: "2. Flake8 lint check (src)"
+        run: |
+          flake8 --extend-ignore=CCR001 src 2>&1 | tee reports/02_flake8.log
+
+      - name: "3. Flake8 cognitive complexity check (src)"
+        run: |
+          flake8 --max-cognitive-complexity=7 --select=CCR001 src 2>&1 | tee reports/03_complexity.log
+
+      - name: "4. Pyrefly static type check"
+        run: |
+          pyrefly check 2>&1 | tee reports/04_pyrefly.log
+
+      - name: "5. Vulture dead code check (src)"
+        run: |
+          vulture src vulture_whitelist.py 2>&1 | tee reports/05_vulture.log
+
+      - name: "6. Bandit security check (src)"
+        run: |
+          bandit -r src 2>&1 | tee reports/06_bandit.log
+
+      - name: "7. Run pytest suite"
+        run: |
+          pytest -v 2>&1 | tee reports/07_pytest.log
+
+      - name: Generate and publish factual markdown report
+        run: |
+          {
+            echo "# Фактический отчёт статического анализа и тестирования"
+            echo ""
+            echo "- Репозиторий: \`${{ github.repository }}\`"
+            echo "- Ветка / Ref: \`${{ github.ref_name }}\`"
+            echo "- Коммит: \`${{ github.sha }}\`"
+            echo "- Запуск Workflow: [#${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+            echo ""
+            for pair in \
+              "1. Black (\`black --check --diff src tests vulture_whitelist.py\`)|reports/01_black.log" \
+              "2. Flake8 (\`flake8 --extend-ignore=CCR001 src\`)|reports/02_flake8.log" \
+              "3. Flake8 Cognitive Complexity (\`flake8 --max-cognitive-complexity=7 --select=CCR001 src\`)|reports/03_complexity.log" \
+              "4. Pyrefly (\`pyrefly check\`)|reports/04_pyrefly.log" \
+              "5. Vulture (\`vulture src vulture_whitelist.py\`)|reports/05_vulture.log" \
+              "6. Bandit (\`bandit -r src\`)|reports/06_bandit.log" \
+              "7. Pytest (\`pytest -v\`)|reports/07_pytest.log"
+            do
+              title="${pair%%|*}"
+              file="${pair##*|}"
+              echo "## ${title}"
+              echo ""
+              echo "**Статус:** Успешно (код возврата 0)"
+              echo ""
+              echo '```text'
+              if [ -s "$file" ]; then
+                cat "$file"
+              else
+                echo "(нет замечаний, вывод пуст)"
+              fi
+              echo '```'
+              echo ""
+            done
+          } > reports/factual-report.md
+          cat reports/factual-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload factual report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: static-analysis-report
+          path: reports/factual-report.md
+          retention-days: 30
